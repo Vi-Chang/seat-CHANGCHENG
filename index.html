@@ -574,46 +574,58 @@ function DetailSheet({ data }) {
   );
 }
 
+/* 來賓簽到表:每張 A4 橫向固定 12 位來賓(不足補空白列);超過 12 位另開 A4 頁,不縮小列高 */
+const SIGN_PER_PAGE = 12;
 function GuestSignSheet({ data }) {
   const d = fmtMinguo(data.label);
   const guests = data.guests || [];
-  const rows = Math.max(12, guests.length);
-  const td = { border: "1px solid #000", padding: "9px 6px", textAlign: "center", fontSize: "14pt", height: 26 };
+  const pageCount = Math.max(1, Math.ceil(guests.length / SIGN_PER_PAGE));
+  const td = { border: "1px solid #000", padding: "2px 6px", textAlign: "center", fontSize: "14pt", height: 46, lineHeight: 1.2, boxSizing: "border-box" };
   const widths = [52, 110, 110, 150, 140, 230, 90, 54];
   return (
-    <div style={{ width: A4.longSide, minHeight: A4.shortSide, boxSizing: "border-box", background: "#fff", color: "#000", padding: "40px 46px 28px", fontFamily: KAI }}>
-      <div style={{ textAlign: "center", fontSize: 26, fontWeight: 700, letterSpacing: 2, marginBottom: 22 }}>
-        BNI 長城鈦金名人堂分會 來賓簽到 {d} 日
-      </div>
-      <table style={{ borderCollapse: "collapse", width: "100%" }}>
-        <thead>
-          <tr>
-            {["序號", "嘉賓姓名", "嘉賓簽到", "行業別", "手機號碼", "E-mail", "邀請人", "繳費打勾"].map((h, i) => (
-              <th key={h} style={{ ...td, fontWeight: 700, width: widths[i] }}>{h}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {Array.from({ length: rows }, (_, i) => {
-            const g = guests[i] || {};
-            return (
-              <tr key={i}>
-                <td style={td}>{i + 1}</td>
-                <td style={{ ...td, fontSize: "18pt" }}>{g.name || ""}</td>
-                <td style={td}></td>
-                <td style={td}>{g.industry || ""}</td>
-                <td style={td}>{g.phone || ""}</td>
-                <td style={td}>{g.email || ""}</td>
-                <td style={{ ...td, fontSize: "18pt" }}>{g.inviter || ""}</td>
-                <td style={td}></td>
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      {Array.from({ length: pageCount }, (_, pageIndex) => (
+        <div
+          key={pageIndex}
+          id={`sheet-sign-page-${pageIndex + 1}`}
+          data-sign-page="true"
+          style={{ width: A4.longSide, height: A4.shortSide, boxSizing: "border-box", background: "#fff", color: "#000", padding: "40px 46px 28px", fontFamily: KAI, overflow: "hidden", boxShadow: "0 1px 6px rgba(0,0,0,.2)" }}
+        >
+          <div style={{ textAlign: "center", fontSize: 26, fontWeight: 700, letterSpacing: 2, marginBottom: 22 }}>
+            BNI 長城鈦金名人堂分會 來賓簽到 {d} 日{pageCount > 1 ? `(${pageIndex + 1}/${pageCount})` : ""}
+          </div>
+          <table style={{ borderCollapse: "collapse", width: "100%", tableLayout: "fixed" }}>
+            <thead>
+              <tr>
+                {["序號", "嘉賓姓名", "嘉賓簽到", "行業別", "手機號碼", "E-mail", "邀請人", "繳費打勾"].map((h, i) => (
+                  <th key={h} style={{ ...td, fontWeight: 700, width: widths[i] }}>{h}</th>
+                ))}
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      <div style={{ textAlign: "right", color: "#A6221A", fontSize: 15, marginTop: 8 }}>
-        五分鐘主講與宣示會員來賓不收費請打○
-      </div>
+            </thead>
+            <tbody>
+              {Array.from({ length: SIGN_PER_PAGE }, (_, slot) => {
+                const i = pageIndex * SIGN_PER_PAGE + slot;
+                const g = guests[i] || {};
+                return (
+                  <tr key={slot}>
+                    <td style={td}>{i + 1}</td>
+                    <td style={{ ...td, fontSize: "18pt" }}>{g.name || ""}</td>
+                    <td style={td}></td>
+                    <td style={td}>{g.industry || ""}</td>
+                    <td style={td}>{g.phone || ""}</td>
+                    <td style={{ ...td, fontSize: "12pt", wordBreak: "break-all" }}>{g.email || ""}</td>
+                    <td style={{ ...td, fontSize: "18pt" }}>{g.inviter || ""}</td>
+                    <td style={td}></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div style={{ textAlign: "right", color: "#A6221A", fontSize: 15, marginTop: 8 }}>
+            五分鐘主講與宣示會員來賓不收費請打○
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -1916,12 +1928,20 @@ function App() {
       await downloadPng(pages[i].id, `${filename}${suffix}`, "portrait");
     }
   };
+  /* 來賓簽到表每 12 位為一張獨立 A4 橫向;逐頁下載 */
+  const downloadSignPages = async (filename) => {
+    const pages = Array.from(document.querySelectorAll("#sheet-sign [data-sign-page='true']"));
+    for (let i = 0; i < pages.length; i++) {
+      const suffix = pages.length > 1 ? `_第${i + 1}頁` : "";
+      await downloadPng(pages[i].id, `${filename}${suffix}`, "landscape");
+    }
+  };
   /* 一鍵同步下載:座位圖 + 例會細節表單 + 來賓簽到表 + 工作人員清單 + 來賓名牌(皆為 A4) */
   const downloadMeetingSet = async () => {
     const lb = safeLabelOf(mapView && mapView.label);
     await downloadPng("seatmap", `長城鈦金名人堂分會座位圖_${lb}`, "landscape");
     await downloadPng("meeting-detail", `長城鈦金名人堂分會例會資料_${lb}`, "landscape");
-    await downloadPng("sheet-sign", `來賓簽到表_${lb}`, "landscape");
+    await downloadSignPages(`來賓簽到表_${lb}`);
     await downloadPng("staff-sheet", `工作人員清單_${lb}`, "portrait");
     await downloadBadgePages(`來賓名牌_${lb}`);
   };
@@ -2677,6 +2697,8 @@ function App() {
                       onClick={() =>
                         s.key === "tent"
                           ? downloadBadgePages(`${s.file}_${safeLabelOf(sheetData.label)}`)
+                          : s.key === "sign"
+                          ? downloadSignPages(`${s.file}_${safeLabelOf(sheetData.label)}`)
                           : downloadPng(s.id, `${s.file}_${safeLabelOf(sheetData.label)}`, s.a4)
                       }
                     >
