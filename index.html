@@ -230,8 +230,9 @@ const chairRowForWeek = (roster, isBod) => {
   ];
 };
 
-/* 正面桌排版：3 桌單排、5 桌採 3+2，其餘採每排 2 桌；6 桌即 2+2+2 三排 */
-const bottomPerRowOf = (tableCount) => (tableCount === 3 || tableCount === 5 ? 3 : 2);
+/* 正面桌排版：固定橫的兩排，第一排多一桌；2 桌=1+1、3 桌=2+1、4 桌=2+2、5 桌=3+2、6 桌=3+3 */
+const BOTTOM_STD = 4; // 正面標準桌數(兩排×每排 2 桌)，人多時改由左右增加到四桌
+const bottomPerRowOf = (tableCount) => Math.max(1, Math.ceil(tableCount / 2));
 
 /* 最近一次「已過去」的週三 HH:00(裝置本地時間) */
 const lastWedTime = (hour) => {
@@ -1202,8 +1203,9 @@ function App() {
     if (memberTables.some((t) => t.seats.length === 1))
       warnings.push("仍有 1 人落單(總人數過少),請手動調整");
 
-    /* 分配:先建立凹字形基準：左右各 2 列×3 桌(共 12 桌)，正面 1 排×2 桌；
-       滿 14 桌後才把正面依序加至 3～6 桌，正面也滿 6 桌後才平均延伸左右四列。
+    /* 分配:先建立凹字形基準：左右各 2 列×3 桌(共 12 桌)，正面橫的兩排；
+       正面先 2 桌，滿 14 桌後依序加至 4 桌(2+2)，再多人就改由左右各列由 3 桌增為 4 桌(最多共 16 桌)。
+       參訪桌多時正面才會超過 4 桌(最多 6 桌，3+3)。
        BOD 只改上排職務，不改此凹字形規則。
        來賓桌依「視野順序」優先安排:
        ① 底排內圈(正對舞台,視野最佳)② 內圈左右直排(由後往舞台方向)
@@ -1219,9 +1221,9 @@ function App() {
       warnings.push(
         `參訪 ${visitorCount} 人超過底排容量(3 排共 18 位),超出 ${visitorCount - 18} 位請現場加椅調整`
       );
-    const desiredBottomTotal = Math.min(
-      6,
-      Math.max(2, vTables, totalAll + vTables - 12)
+    const desiredBottomTotal = Math.max(
+      vTables,
+      Math.min(BOTTOM_STD, Math.max(2, totalAll + vTables - 12))
     );
     const bottomCount = Math.min(regular.length, Math.max(0, desiredBottomTotal - vTables));
     const P = proxyTables.length;
@@ -1255,8 +1257,8 @@ function App() {
     for (let i = 0; i < P; i++) slots.RO[per[3] - P + i] = proxyTables[i];
 
     const viewOrder = [];
-    /* 底排會依桌數採每排 2 或 3 桌；第一排位置優先提供來賓桌 */
-    const bottomFirstRow = Math.min(bottomCount, bottomPerRowOf(bottomCount));
+    /* 正面固定兩排(含參訪桌共同計算)；第一排位置優先提供來賓桌 */
+    const bottomFirstRow = Math.min(bottomCount, bottomPerRowOf(bottomCount + vTables));
     for (let i = 0; i < bottomFirstRow; i++) viewOrder.push(["bottom", i]);
     for (let i = Math.max(per[1], per[2]) - 1; i >= 0; i--) {
       if (i < per[1]) viewOrder.push(["LI", i]);
@@ -2526,7 +2528,7 @@ function App() {
               <div className="no-print" style={{ marginBottom: 8 }}>{legend}</div>
               {!viewing && (
                 <div className="no-print" style={{ fontSize: 13.5, color: "#7A6E5A", marginBottom: 12 }}>
-                  凹字形優先：左右各兩列×3桌、正面先2桌；滿了才把正面增加至3～6桌(本週:{result.stats.bottomRows} 排)，最後才平均延伸左右。來賓桌視野優先:正面內圈 → 內圈直排 → 正面後排 → 外圈。
+                  凹字形優先：左右各兩列×3桌(每桌3人)、正面固定橫的兩排(本週:{result.stats.bottomRows} 排)；人多時左右各列再增為4桌。來賓桌視野優先:正面第一排 → 內圈直排 → 正面第二排 → 外圈。
                   來賓兩側為委員與小天使,委員在離螢幕較遠側(直排=下方座位)。
                   傳 Mic 手固定安排在非來賓桌的角落，角落依例會日期輪換。新人-導師固定同桌。點選或拖曳名字可交換;大使席固定。存檔以畫面目前位置為準。
                 </div>
@@ -2628,7 +2630,7 @@ function App() {
                         </div>
                       </div>
                     )}
-                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14, alignItems: "center" }}>
                       {bottomRowsOf(mapView.zones.bottom).map((row, ri) => (
                         <div key={ri} style={{ display: "flex", gap: 26 }}>
                           {row.map((tb) => {
