@@ -353,6 +353,120 @@ function groupUnits(units, lastPairs, bondOf) {
   return best || { tables: [], conflicts: 0, repeated: [] };
 }
 
+/* ---------------- 圓桌模式(尾牙季場地) ----------------
+   圓桌固定 9 個位置:左右各 4 張 + 後方中央 1 張,索引依序為 左1,右1,左2,右2,左3,右3,左4,右4,中。
+   每桌以 6 人為準(可 5–7 人);圓桌坐不下的人與代理、參訪改坐右側長桌(每桌 3 人)。 */
+const ROUND_TABLES = 9;
+const ROUND_NOMINAL = 6;
+const ROUND_CAP = 7;
+/* 使用順序:由前排往後;最後一排剩 1 張用中央桌,剩 2 張用左右兩張,保持左右對稱 */
+const roundUseOrder = (count) => {
+  const front = [0, 1, 2, 3, 4, 5];
+  if (count <= 6) return front.slice(0, count);
+  return front.concat(count === 7 ? [8] : count === 8 ? [6, 7] : [6, 7, 8]);
+};
+
+function arrangeRound({ guestUnits, units, proxies, visitorCount, lastPairs }) {
+  const warnings = [];
+  const memberCount = units.reduce((n, u) => n + u.length, 0);
+  const G = guestUnits.length;
+  const people = G * 3 + memberCount;
+  const T = people
+    ? Math.min(ROUND_TABLES, Math.max(1, Math.ceil(people / ROUND_CAP), Math.ceil(G / 2),
+        Math.min(Math.ceil(people / ROUND_NOMINAL), Math.floor(people / 5)))) // 桌數以每桌 6 人估,且不讓任何桌低於 5 人
+    : 0;
+  const order = roundUseOrder(T);
+  const guestsOn = Array.from({ length: ROUND_TABLES }, () => []);
+  /* 來賓由前排開始一桌一位,不夠再放第二位(每桌最多 2 組) */
+  const seatedGuests = Math.min(G, T * 2);
+  for (let k = 0; k < seatedGuests; k++) guestsOn[order[k % T]].push(guestUnits[k]);
+  /* 各桌目標人數:每次把 1 位會員補給目前人數最少(同數時較前排)的桌 */
+  const cap = guestsOn.map((g) => g.length * 3);
+  for (let left = memberCount; left > 0; left--) {
+    let pick = -1;
+    order.forEach((i) => {
+      if (cap[i] < ROUND_CAP && (pick < 0 || cap[i] < cap[pick])) pick = i;
+    });
+    if (pick < 0) break;
+    cap[pick]++;
+  }
+
+  /* 會員入座:新人+導師同桌,多次重排取與上週同桌最少的組合 */
+  let best = null;
+  for (let t = 0; t < 400; t++) {
+    const queue = shuffle(units).sort((a, b) => b.length - a.length);
+    const names = guestsOn.map((g) =>
+      g.reduce((all, u) => all.concat(u.filter((s) => s.kind !== "guest").map((s) => s.name)), [])
+    );
+    const size = guestsOn.map((g) => g.length * 3);
+    const members = guestsOn.map(() => []);
+    const overflow = [];
+    const repeated = [];
+    queue.forEach((unit) => {
+      const clash = (i) => {
+        const found = [];
+        unit.forEach((p) => names[i].forEach((q) => { if (lastPairs.has(pk(p, q))) found.push([p, q]); }));
+        return found;
+      };
+      let options = order.filter((i) => size[i] + unit.length <= cap[i]);
+      if (!options.length) options = order.filter((i) => size[i] + unit.length <= ROUND_CAP);
+      if (!options.length) { overflow.push(unit); return; }
+      const scored = shuffle(options).map((i) => ({ i, hit: clash(i), free: cap[i] - size[i] }));
+      scored.sort((a, b) => a.hit.length - b.hit.length || b.free - a.free);
+      const { i, hit } = scored[0];
+      repeated.push(...hit);
+      members[i].push(...unit);
+      names[i].push(...unit);
+      size[i] += unit.length;
+    });
+    const score = overflow.length * 1000 + repeated.length;
+    if (!best || score < best.score) best = { score, members, overflow, repeated };
+    if (!best.score) break;
+  }
+
+  const round = guestsOn.map((g, i) => {
+    const others = (best ? best.members[i] : []).map((n) => ({ name: n, kind: "member" }));
+    const isLeft = i < 8 && i % 2 === 0;
+    let seats;
+    if (g.length >= 2) {
+      /* 兩組來賓分坐左右兩端:小天使靠舞台側、委員在後方 */
+      seats = [...g[0], ...others, ...[...g[1]].reverse()];
+    } else if (g.length === 1) {
+      /* 來賓坐後方中間面向舞台,委員在離中央走道較遠側 */
+      const unit = isLeft ? [...g[0]].reverse() : g[0];
+      const before = Math.floor(others.length / 2);
+      seats = [...others.slice(0, before), ...unit, ...others.slice(before)];
+    } else {
+      seats = others;
+    }
+    if (seats.length) while (seats.length < ROUND_NOMINAL) seats.push({ name: "", kind: "empty" });
+    return { seats, type: g.length ? "guest" : seats.length ? "member" : "unused" };
+  });
+
+  /* 右側長桌:超出的來賓組 → 超出的會員 → 代理 → 參訪 */
+  const side = [];
+  guestUnits.slice(seatedGuests).forEach((u) => side.push({ seats: [...u], type: "guest" }));
+  const chunk = (list, type) => {
+    for (let i = 0; i < list.length; i += 3) side.push({ seats: list.slice(i, i + 3), type });
+  };
+  const extra = best ? best.overflow.reduce((all, u) => all.concat(u), []) : [];
+  chunk(extra.map((n) => ({ name: n, kind: "member" })), "member");
+  chunk(proxies.map((n) => ({ name: n, kind: "proxy" })), "proxy");
+  chunk(Array.from({ length: visitorCount }, () => ({ name: "參訪", kind: "visitor" })), "visitor");
+  side.forEach((t) => { while (t.seats.length < 3) t.seats.push({ name: "", kind: "empty" }); });
+
+  if (guestUnits.length > seatedGuests || extra.length)
+    warnings.push(`圓桌最多 ${ROUND_TABLES} 桌×${ROUND_CAP} 人已坐滿,部分人員改排右側長桌`);
+  if (side.length > 4) warnings.push(`右側長桌需要 ${side.length} 張(場地圖為 4 張),請現場加桌`);
+  return { round, side, warnings, repeated: best ? best.repeated : [] };
+}
+
+/* 圓桌座位點:椅子朝前,名字沿圓桌左、後、右排列,開口朝舞台 */
+const roundSeatPos = (i, n) => {
+  const rad = ((n <= 1 ? 180 : 310 - (260 * i) / (n - 1)) * Math.PI) / 180;
+  return { x: 149 + 112 * Math.sin(rad), y: 75 - 86 * Math.cos(rad) };
+};
+
 /* ---------------- 樣式 ---------------- */
 const FONT = '"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif';
 const C = {
@@ -1163,6 +1277,84 @@ function App() {
       if (ambExtra) ambTable.seats.push({ name: ambExtra, kind: "member" });
     }
 
+    /* 圓桌模式:另一套桌型配置,來賓組(小天使+來賓+委員)與上方規則相同 */
+    if (roster.tableMode === "round") {
+      const bonded = new Set();
+      const roundUnits = [];
+      pool.forEach((m) => {
+        if (bonded.has(m)) return;
+        const partner = bondOf.get(m);
+        const unit = partner && pool.includes(partner) ? [m, partner] : [m];
+        unit.forEach((n) => bonded.add(n));
+        roundUnits.push(unit);
+      });
+      const visitors = Math.max(0, parseInt(weekly.visitors, 10) || 0);
+      const plan = arrangeRound({
+        guestUnits: lockedTables.map((t) => t.seats),
+        units: roundUnits,
+        proxies: [...proxied],
+        visitorCount: visitors,
+        lastPairs,
+      });
+      warnings.push(...plan.warnings);
+      plan.repeated.slice(0, 8).forEach(([a, b]) =>
+        warnings.push(`「${a}」與「${b}」上週已同桌,本週無法完全避開`)
+      );
+      const all = [...plan.round, ...plan.side];
+
+      /* 傳 Mic 手換到非來賓圓桌的外側角位(後排優先),依例會日期輪換 */
+      const corners = [];
+      [6, 7, 8, 4, 5, 2, 3, 0, 1].forEach((t) => {
+        const table = plan.round[t];
+        if (table.type !== "member") return;
+        const filled = table.seats.map((s, i) => (s.kind === "empty" ? -1 : i)).filter((i) => i >= 0);
+        const s = t < 8 && t % 2 === 1 ? filled[filled.length - 1] : filled[0];
+        corners.push([t, s]);
+      });
+      const seed = String(weekly.label || "").split("").reduce((n, ch) => n + ch.charCodeAt(0), 0);
+      if (corners.length) {
+        const turn = seed % corners.length;
+        micAttending.forEach((name, i) => {
+          const [t, s] = corners[(turn + i) % corners.length];
+          const source = all.find((tb) => tb.seats.some((x) => x.name === name));
+          if (!source) return;
+          const si = source.seats.findIndex((x) => x.name === name);
+          const temp = plan.round[t].seats[s];
+          plan.round[t].seats[s] = source.seats[si];
+          source.seats[si] = temp;
+        });
+      } else if (micAttending.length) {
+        warnings.push("目前沒有可用的非來賓角落座位，傳 Mic 手請現場手動調整");
+      }
+      const micSet = new Set(micAttending);
+      all.forEach((t) => t.seats.forEach((s) => { if (micSet.has(s.name)) s.kind = "mic"; }));
+      if (!weekly.isBod) while (ambTable.seats.length < 3) ambTable.seats.push({ name: "", kind: "empty" });
+
+      const fixed =
+        activeChairRow.filter((c) => c.name.trim()).length +
+        roster.sound.filter(Boolean).length +
+        (!weekly.isBod ? roster.ambassadors.filter((a) => a.trim()).length : 0);
+      setResult({
+        mode: "round",
+        zones: { round: plan.round, side: plan.side, amb: weekly.isBod ? [] : [ambTable] },
+        warnings,
+        stats: {
+          totalMembers: members.length + fixed,
+          attending: members.length - weekly.absent.length + fixed,
+          proxies: proxied.size,
+          guests: lockedTables.length,
+          absentNoProxy: weekly.absent.length,
+          visitors,
+        },
+      });
+      persist("gw-weekly", { ...weekly, savedAt: Date.now() });
+      setSel(null);
+      setConfirmArm(false);
+      setMsg("");
+      setTab("map");
+      return;
+    }
+
     /* 代理人桌(綠色=由代理出席的會員名字,固定右側外圍) */
     const proxyTables = [];
     let pr = [...proxied];
@@ -1480,9 +1672,11 @@ function App() {
     setSel(null);
   };
 
-  const Seat = ({ seat, z, t, s }) => {
+  const Seat = ({ seat, z, t, s, small }) => {
+    const size = small ? { width: 74, padding: "6px 1px", letterSpacing: 0, boxSizing: "border-box" } : {};
     const emptyStyle = {
       ...seatStyle("member"),
+      ...size,
       background: "#FFFDF7",
       border: "1.5px dashed #C8BC9A",
       boxShadow: "none",
@@ -1491,7 +1685,7 @@ function App() {
     };
     if (seat.kind === "amb" || seat.kind === "visitor" || viewing) {
       return (
-        <div style={{ ...(seat.kind === "empty" ? emptyStyle : seatStyle(seat.kind)), cursor: "default" }}>
+        <div style={{ ...(seat.kind === "empty" ? emptyStyle : { ...seatStyle(seat.kind), ...size }), cursor: "default" }}>
           {seat.kind === "empty" ? "空位" : seat.name}
         </div>
       );
@@ -1533,6 +1727,7 @@ function App() {
         onClick={() => handleSeatClick({ z, t, s })}
         style={{
           ...seatStyle(seat.kind),
+          ...size,
           cursor: "grab",
           outline: isSel ? `3px solid ${C.red}` : "none",
           outlineOffset: 1,
@@ -1558,6 +1753,22 @@ function App() {
     </div>
   );
 
+  const RoundTable = ({ table, t }) => (
+    <div style={{ position: "relative", width: 298, height: 180, flex: "none" }}>
+      <div style={{ position: "absolute", left: 85, top: 11, width: 128, height: 128, borderRadius: "50%", boxSizing: "border-box", border: table.seats.length ? `2px solid ${C.ink}` : "2px dashed #C8BC9A", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", color: table.seats.length ? C.ink : "#B0A488", fontWeight: 800, fontSize: 14 }}>
+        <div>{table.seats.length ? `圓桌 ${t + 1}` : "空桌"}</div>
+      </div>
+      {table.seats.map((st, si) => {
+        const p = roundSeatPos(si, table.seats.length);
+        return (
+          <div key={si} style={{ position: "absolute", left: p.x - 37, top: p.y - 16 }}>
+            <Seat seat={st} z="round" t={t} s={si} small />
+          </div>
+        );
+      })}
+    </div>
+  );
+
   /* ---------- 確認存檔(以畫面上目前位置為準,含手動交換) ---------- */
   const confirmWeek = () => {
     if (!result) return;
@@ -1566,7 +1777,7 @@ function App() {
       return;
     }
     const z = result.zones;
-    const all = [...z.LO, ...z.LI, ...z.RI, ...z.RO, ...z.bottom, ...(z.amb || [])];
+    const all = Object.values(z).flat();
     const memberKinds = new Set(["member", "committee", "angel", "mic"]);
     const groups = all
       .map((t) =>
@@ -1582,6 +1793,7 @@ function App() {
     const rec = {
       id: Date.now(),
       label: weekly.label,
+      mode: result.mode || "long",
       isBod: !!weekly.isBod,
       zones: JSON.parse(JSON.stringify(z)),
       agenda: [...weekly.agenda],
@@ -1839,13 +2051,21 @@ function App() {
     </button>
   );
 
+  /* 座位圖資料來源:瀏覽儲存紀錄時用快照,否則用本週產生結果 */
+  const mapView = viewing
+    ? viewing
+    : result
+    ? { label: weekly.label, mode: result.mode || "long", isBod: !!weekly.isBod, zones: result.zones, agenda: weekly.agenda, staff: normalizeStaff(weekly.staff), stats: result.stats, chairRow: chairRowForWeek(roster, weekly.isBod), sound: roster.sound, mic: roster.mic || [] }
+    : null;
+  const isRoundMap = !!mapView && mapView.mode === "round";
+
   const legend = (
     <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 13, alignItems: "center" }}>
       {[
         ["會員", C.seat, C.seatBorder],
         ["來賓(必坐中間)", C.guest, C.guestBorder],
         ["代理出席(右側外圍)", C.proxy, C.proxyBorder],
-        ["參訪(底排外側)", "#E8E4DA", "#9A917E"],
+        [isRoundMap ? "參訪(右側長桌)" : "參訪(底排外側)", "#E8E4DA", "#9A917E"],
         ["大使席(固定)", C.blue, C.blueBorder],
         ["傳麥手", C.mic, C.micBorder],
       ].map(([t, bg, bd]) => (
@@ -1864,12 +2084,48 @@ function App() {
     return rows.length ? rows : [[]];
   };
 
-  /* 座位圖資料來源:瀏覽儲存紀錄時用快照,否則用本週產生結果 */
-  const mapView = viewing
-    ? viewing
-    : result
-    ? { label: weekly.label, isBod: !!weekly.isBod, zones: result.zones, agenda: weekly.agenda, staff: normalizeStaff(weekly.staff), stats: result.stats, chairRow: chairRowForWeek(roster, weekly.isBod), sound: roster.sound, mic: roster.mic || [] }
-    : null;
+
+
+  /* 座位圖中央資訊(長桌與圓桌共用) */
+  const stageInfo = mapView && (
+    <>
+      <div style={{ width: 160, height: 92, borderRadius: "50%", background: C.red, color: "#fff", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", fontWeight: 900, boxShadow: "0 2px 6px rgba(0,0,0,.25)" }}>
+        <div style={{ fontSize: 21 }}>25秒</div>
+        <div style={{ fontSize: 14 }}>主題簡報區</div>
+      </div>
+      <div style={{ marginTop: 18, textAlign: "center", fontWeight: 800, fontSize: 17 }}>
+        長城鈦金名人堂分會 {mapView.label} 例會
+        {mapView.isBod && (
+          <div style={{ color: C.red, fontSize: 16, marginTop: 3 }}>BOD 擴大商機日</div>
+        )}
+        <div style={{ fontSize: 15, marginTop: 4 }}>
+          會員:{mapView.stats.totalMembers}人 來賓:{mapView.stats.guests}位
+        </div>
+        <div style={{ fontSize: 13, marginTop: 4, color: "#7A6E5A", fontWeight: 500 }}>
+          出席 {mapView.stats.attending}・代理 {mapView.stats.proxies}・缺席 {mapView.stats.absentNoProxy}
+          {mapView.stats.visitors > 0 ? `・參訪 ${mapView.stats.visitors}` : ""}
+        </div>
+      </div>
+      <div style={{ marginTop: 16, textAlign: "left", fontSize: 15, fontWeight: 700, lineHeight: 2 }}>
+        {AGENDA.map((title, i) => (
+          <div key={i}>
+            {CIRCLED[i]} {title}:{mapView.agenda[i] ? mapView.agenda[i] : "＿＿＿"}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+
+  const ambBlock = mapView && mapView.zones.amb && mapView.zones.amb.length > 0 && (
+    <div style={{ textAlign: "center" }}>
+      <div style={{ display: "flex", gap: 4 }}>
+        {mapView.zones.amb[0].seats.map((st, si) => (
+          <Seat key={si} seat={st} z="amb" t={0} s={si} />
+        ))}
+      </div>
+      <div style={{ fontSize: 12, color: C.blueBorder, fontWeight: 700, marginTop: 3 }}>大使董顧桌</div>
+    </div>
+  );
 
   const safeLabelOf = (label) => (label || "未命名").replace(/[\\/:*?"<>|]/g, "-");
   /* a4:"landscape"|"portrait" 時,把擷取結果置中縮放貼到 A4 畫布,確保下載檔為 A4 尺寸 */
@@ -1939,7 +2195,7 @@ function App() {
   /* 一鍵同步下載:座位圖 + 例會細節表單 + 來賓簽到表 + 工作人員清單 + 來賓名牌(皆為 A4) */
   const downloadMeetingSet = async () => {
     const lb = safeLabelOf(mapView && mapView.label);
-    await downloadPng("seatmap", `長城鈦金名人堂分會座位圖_${lb}`, "landscape");
+    await downloadPng("seatmap", `長城鈦金名人堂分會座位圖_${lb}`, isRoundMap ? "portrait" : "landscape"); // 圓桌圖為直式
     await downloadPng("meeting-detail", `長城鈦金名人堂分會例會資料_${lb}`, "landscape");
     await downloadSignPages(`來賓簽到表_${lb}`);
     await downloadPng("staff-sheet", `工作人員清單_${lb}`, "portrait");
@@ -2137,6 +2393,20 @@ function App() {
                 上排將改為：秘財・大使・董顧・主席・副主席
               </div>
             )}
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}>
+              <span style={{ fontWeight: 800, fontSize: 15 }}>場地桌型</span>
+              {[["long", "長桌(口字型)"], ["round", "圓桌(尾牙季)"]].map(([mode, text]) => (
+                <button
+                  key={mode}
+                  style={{ ...btn((roster.tableMode || "long") === mode), padding: "7px 14px", fontSize: 14 }}
+                  aria-pressed={(roster.tableMode || "long") === mode}
+                  onClick={() => updateRoster({ ...roster, tableMode: mode })}
+                >
+                  {text}
+                </button>
+              ))}
+              <span style={{ fontSize: 13, color: "#7A6E5A" }}>選定後會一直沿用,切換後請重新產生座位表</span>
+            </div>
           </div>
 
           {/* 來賓 */}
@@ -2341,7 +2611,7 @@ function App() {
             <div style={{ fontWeight: 800, fontSize: 16, marginBottom: 4 }}>
               分會參訪人數
               <span style={{ fontWeight: 400, fontSize: 13, color: "#7A6E5A", marginLeft: 8 }}>
-                不用填名字;座位表於底排以「參訪」標示,會員與來賓優先內側排,底排含參訪最多 3 排
+                {roster.tableMode === "round" ? "不用填名字;圓桌模式時座位表以「參訪」標示在右側長桌" : "不用填名字;座位表於底排以「參訪」標示,會員與來賓優先內側排,底排含參訪最多 3 排"}
               </span>
             </div>
             <input
@@ -2548,9 +2818,13 @@ function App() {
               <div className="no-print" style={{ marginBottom: 8 }}>{legend}</div>
               {!viewing && (
                 <div className="no-print" style={{ fontSize: 13.5, color: "#7A6E5A", marginBottom: 12 }}>
+                  {isRoundMap
+                    ? "圓桌模式：左右各4張、後方中央1張,每桌以6人為準(5–7人),椅子朝前。來賓由前排起一桌一位,坐在兩位會員(委員、小天使)中間。代理、參訪與超額人員坐右側長桌。傳 Mic 手排在非來賓桌角位,新人-導師固定同桌。點選或拖曳名字可交換;大使席固定。存檔以畫面目前位置為準。"
+                    : <>
                   凹字形優先：左右各兩列×3桌(每桌3人)、正面固定橫的兩排(本週:{result.stats.bottomRows} 排)；人多時先把正面增加到每排3桌(兩排共6桌)，正面滿了才把左右各列增為4桌。來賓桌視野優先:正面第一排 → 內圈直排 → 正面第二排 → 外圈。
                   來賓兩側為委員與小天使,委員在離螢幕較遠側(直排=下方座位)。
                   傳 Mic 手固定安排在非來賓桌的角落，角落依例會日期輪換。新人-導師固定同桌。點選或拖曳名字可交換;大使席固定。存檔以畫面目前位置為準。
+                    </>}
                 </div>
               )}
 
@@ -2594,6 +2868,40 @@ function App() {
                     </div>
                   </div>
 
+                  {isRoundMap ? (
+                    <>
+                      {/* 圓桌:左右各 4 張,後方中央 1 張,椅子全部朝前 */}
+                      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 26, gap: 12 }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                          {[0, 2, 4, 6].map((t) => <RoundTable key={t} table={mapView.zones.round[t]} t={t} />)}
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", width: 320 }}>
+                          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", paddingTop: 8 }}>
+                            {stageInfo}
+                          </div>
+                          <RoundTable table={mapView.zones.round[8]} t={8} />
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                          {[1, 3, 5, 7].map((t) => <RoundTable key={t} table={mapView.zones.round[t]} t={t} />)}
+                        </div>
+                      </div>
+                      {/* 後方長桌:大使董顧桌置中,右側長桌供代理/參訪/超額人員 */}
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", marginTop: 26, alignItems: "start" }}>
+                        <div />
+                        <div>{ambBlock}</div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 14, alignItems: "flex-end" }}>
+                          {mapView.zones.side.map((tb, ti) => (
+                            <div key={ti} style={{ display: "flex", gap: 4 }}>
+                              {tb.seats.map((st, si) => (
+                                <Seat key={si} seat={st} z="side" t={ti} s={si} small />
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
                   {/* 中段 */}
                   <div style={{ display: "flex", justifyContent: "space-between", marginTop: 26, gap: 18 }}>
                     <div style={{ display: "flex", gap: 18 }}>
@@ -2602,30 +2910,7 @@ function App() {
                     </div>
 
                     <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", paddingTop: 8 }}>
-                      <div style={{ width: 160, height: 92, borderRadius: "50%", background: C.red, color: "#fff", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", fontWeight: 900, boxShadow: "0 2px 6px rgba(0,0,0,.25)" }}>
-                        <div style={{ fontSize: 21 }}>25秒</div>
-                        <div style={{ fontSize: 14 }}>主題簡報區</div>
-                      </div>
-                      <div style={{ marginTop: 18, textAlign: "center", fontWeight: 800, fontSize: 17 }}>
-                        長城鈦金名人堂分會 {mapView.label} 例會
-                        {mapView.isBod && (
-                          <div style={{ color: C.red, fontSize: 16, marginTop: 3 }}>BOD 擴大商機日</div>
-                        )}
-                        <div style={{ fontSize: 15, marginTop: 4 }}>
-                          會員:{mapView.stats.totalMembers}人 來賓:{mapView.stats.guests}位
-                        </div>
-                        <div style={{ fontSize: 13, marginTop: 4, color: "#7A6E5A", fontWeight: 500 }}>
-                          出席 {mapView.stats.attending}・代理 {mapView.stats.proxies}・缺席 {mapView.stats.absentNoProxy}
-                          {mapView.stats.visitors > 0 ? `・參訪 ${mapView.stats.visitors}` : ""}
-                        </div>
-                      </div>
-                      <div style={{ marginTop: 16, textAlign: "left", fontSize: 15, fontWeight: 700, lineHeight: 2 }}>
-                        {AGENDA.map((title, i) => (
-                          <div key={i}>
-                            {CIRCLED[i]} {title}:{mapView.agenda[i] ? mapView.agenda[i] : "＿＿＿"}
-                          </div>
-                        ))}
-                      </div>
+                      {stageInfo}
                     </div>
 
                     <div style={{ display: "flex", gap: 18 }}>
@@ -2667,6 +2952,8 @@ function App() {
                       ))}
                     </div>
                   </div>
+                    </>
+                  )}
                   {/* 本週工作人員：顯示於座位圖最下方 */}
                   <StaffStrip staff={mapView.staff} />
                 </div>
